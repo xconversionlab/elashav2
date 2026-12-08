@@ -1,49 +1,62 @@
 import { useEffect, useState } from 'react';
+import { readAll } from '@/lib/pagination';
 import { supabase } from '@/lib/supabase';
 import type { Product, Collection, ProductVariant, Size, Colour, Garment } from '@/types';
 
 export function useProducts() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
-    supabase
-      .from('products')
-      .select('*, collection:collections(*)')
-      .eq('is_published', true)
-      .order('sort_order')
-      .then(({ data }) => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void readAll((from, to) => supabase.from('products')
+      .select('*, collection:collections(*), availability:product_variants(stock, size:sizes(label))')
+      .eq('is_published', true).order('sort_order').order('id').range(from, to))
+      .then(({ data, error }) => {
+        if (!active) return;
         setProducts((data as Product[]) ?? []);
+        setError(error ? 'The catalogue could not be loaded. Please try again.' : null);
         setLoading(false);
       });
-  }, []);
-  return { products, loading };
+    return () => { active = false; };
+  }, [revision]);
+  return { products, loading, error, retry: () => setRevision(n => n + 1) };
 }
 
 export function useProduct(slug: string) {
   const [product, setProduct] = useState<Product | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    supabase
-      .from('products')
-      .select('*, collection:collections(*)')
-      .eq('slug', slug)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!data) { setLoading(false); return; }
-        setProduct(data as Product);
-        supabase
-          .from('product_variants')
-          .select('*, size:sizes(*), colour:colours(*)')
-          .eq('product_id', (data as Product).id)
-          .order('created_at')
-          .then(({ data: vData }) => {
-            setVariants(((vData as ProductVariant[]) ?? []).filter(variant => variant.size?.label !== 'XS'));
-            setLoading(false);
-          });
-      });
+    let active = true;
+    setLoading(true);
+    setProduct(null);
+    setVariants([]);
+    setError(null);
+    void (async () => {
+      const { data, error } = await supabase.from('products').select('*, collection:collections(*)')
+        .eq('slug', slug).eq('is_published', true).maybeSingle();
+      if (!active) return;
+      if (error) setError('Unable to load this piece. Please try again.');
+      if (data) {
+        const result = await supabase.from('product_variants').select('*, size:sizes(*), colour:colours(*)')
+          .eq('product_id', data.id).order('created_at');
+        if (!active) return;
+        if (result.error) setError('Unable to load size and stock information. Please try again.');
+        else {
+          setProduct(data as Product);
+          setVariants(((result.data as ProductVariant[]) ?? []).filter(variant => variant.size?.label !== 'XS'));
+        }
+      }
+      setLoading(false);
+    })();
+    return () => { active = false; };
   }, [slug]);
-  return { product, variants, loading };
+  return { product, variants, loading: loading || (!!product && product.slug !== slug), error };
 }
 
 export function useCollections() {
@@ -72,6 +85,7 @@ export function useCollectionProducts(collectionSlug: string) {
       .from('collections')
       .select('*')
       .eq('slug', collectionSlug)
+      .eq('is_published', true)
       .maybeSingle()
       .then(({ data }) => {
         setCollection((data as Collection) ?? null);

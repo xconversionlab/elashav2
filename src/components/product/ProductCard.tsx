@@ -121,7 +121,7 @@ export function ProductCard({ product }: ProductCardProps) {
 
         <Link
           to={`/shop/${product.slug}`}
-          className="absolute bottom-3 right-3 z-20 inline-flex translate-y-2 items-center gap-1.5 border border-white/20 bg-black/80 px-2.5 py-1.5 text-[8px] font-bold uppercase tracking-[0.16em] text-bone opacity-0 backdrop-blur-md transition-all duration-500 hover:border-[#D4AF37]/60 hover:text-[#D4AF37] group-hover/product:translate-y-0 group-hover/product:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100 sm:bottom-3.5 sm:right-3.5 sm:text-[9px]"
+          className="product-card-quick-link absolute bottom-3 right-3 z-20 inline-flex translate-y-2 items-center gap-1.5 border border-white/20 bg-black/80 px-2.5 py-1.5 text-[8px] font-bold uppercase tracking-[0.16em] text-bone opacity-0 backdrop-blur-md transition-all duration-500 hover:border-[#D4AF37]/60 hover:text-[#D4AF37] group-hover/product:translate-y-0 group-hover/product:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100 sm:bottom-3.5 sm:right-3.5 sm:text-[9px]"
         >
           View piece <MoveUpRight className="h-3 w-3" />
         </Link>

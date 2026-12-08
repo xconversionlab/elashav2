@@ -62,7 +62,7 @@ export function AccountLayout() {
             </nav>
           </aside>
           <div className="lg:col-span-3 bg-charcoal p-8 border border-charcoal-border rounded-sm shadow-2xl">
-            <Outlet />
+            <Outlet key={user?.id} />
           </div>
         </div>
       </div>
@@ -77,12 +77,15 @@ export function AccountProfilePage() {
   const [phone, setPhone] = useState(profile?.phone ?? '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!user) return;
     setSaving(true);
-    await supabase.from('profiles').upsert({ id: user.id, first_name: firstName, last_name: lastName, phone });
+    const { error } = await supabase.from('profiles').upsert({ id: user.id, first_name: firstName, last_name: lastName, phone });
+    if (error) { setError(error.message); setSaving(false); setSaved(false); return; }
+    setError('');
     await refreshProfile();
     setSaving(false);
     setSaved(true);
@@ -98,7 +101,8 @@ export function AccountProfilePage() {
           <Input label="Last Name" value={lastName} onChange={e => setLastName(e.target.value)} />
         </div>
         <Input label="Email" value={user?.email ?? ''} disabled />
-        <Input label="Phone" value={phone} onChange={e => setPhone(e.target.value)} />
+        <Input label="Phone" type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} />
+        {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
         <div className="flex items-center gap-4">
           <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</Button>
           {saved && <span className="text-xs text-green-600">Saved successfully</span>}
@@ -157,23 +161,29 @@ export function AccountOrdersPage() {
 
 export function AccountOrderDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { user } = useAuth();
+  const [loadError, setLoadError] = useState(false);
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!id) return;
-    supabase
-      .from('orders')
-      .select('*, order_items(*)')
-      .eq('id', id)
-      .maybeSingle()
-      .then(({ data }) => {
+    if (!id || !user) return;
+    let active = true;
+    setLoading(true);
+    setOrder(null);
+    setLoadError(false);
+    supabase.from('orders').select('*, order_items(*)').eq('id', id).eq('user_id', user.id)
+      .maybeSingle().then(({ data, error }) => {
+        if (!active) return;
+        setLoadError(!!error);
         setOrder(data as Order | null);
         setLoading(false);
       });
-  }, [id]);
+    return () => { active = false; };
+  }, [id, user]);
 
   if (loading) return <div className="text-sm text-neutral-500">Loading...</div>;
+  if (loadError) return <div role="alert" className="text-sm">Unable to load order. <button onClick={() => window.location.reload()} className="underline">Retry</button></div>;
   if (!order) return <div className="text-sm text-neutral-500">Order not found.</div>;
 
   return (
@@ -182,8 +192,21 @@ export function AccountOrderDetailPage() {
       <h2 className="font-display text-xl font-bold text-neutral-900">Order {order.order_number}</h2>
       <div className="mt-4 flex items-center gap-4">
         <Badge variant="info">{order.status}</Badge>
+        <Badge variant={order.payment_status === 'paid' ? 'success' : 'warning'}>Payment: {order.payment_status ?? 'Unknown'}</Badge>
         <span className="text-xs text-neutral-500">{formatDate(order.created_at)}</span>
       </div>
+      {order.payment_status === 'paid' && order.status !== 'cancelled' && (
+        <ol aria-label="Order progress" className="mt-6 grid grid-cols-4 gap-1">
+          {(['pending', 'processing', 'shipped', 'delivered'] as const).map((step, index, steps) => {
+            const complete = index <= steps.indexOf(order.status as typeof step);
+            return <li key={step} aria-current={step === order.status ? 'step' : undefined} className="text-center text-[10px] capitalize sm:text-xs">
+              <div className={cn('mb-2 h-1.5 rounded', complete ? 'bg-crimson' : 'bg-charcoal-border')} />{step === 'pending' ? 'Placed' : step}
+            </li>;
+          })}
+        </ol>
+      )}
+      {order.payment_status === 'requires_reconciliation' && <p role="status" className="mt-4 border border-amber-500 p-3 text-xs">Payment received and under review. Do not pay again. Contact support with this order number.</p>}
+      {order.payment_status === 'pending' && <p role="status" className="mt-4 text-xs">Payment confirmation is pending. If you already paid, do not pay again. <Link className="underline" to="/checkout">Return to verification</Link> or contact support.</p>}
       <div className="mt-6 space-y-3">
         {order.order_items?.map(item => (
           <div key={item.id} className="flex justify-between border-b border-neutral-100 py-3 text-sm">
@@ -195,6 +218,7 @@ export function AccountOrderDetailPage() {
           </div>
         ))}
       </div>
+      {order.shipping_amount != null && <div className="mt-4 flex justify-between text-sm"><span>Shipping</span><span>{formatPrice(order.shipping_amount)}</span></div>}
       <div className="mt-6 flex justify-between border-t border-neutral-200 pt-4">
         <span className="font-medium text-neutral-900">Total</span>
         <span className="font-medium text-neutral-900">{formatPrice(order.total)}</span>
@@ -215,7 +239,7 @@ export function AccountWishlistPage() {
       .select('product:products(*)')
       .eq('user_id', user.id)
       .then(({ data }) => {
-        setProducts((data as { product: Product }[] | null)?.map(d => d.product) ?? []);
+        setProducts((data as { product: Product }[] | null)?.map(d => d.product).filter((product): product is Product => !!product && product.is_published) ?? []);
         setLoading(false);
       });
   }, [user]);

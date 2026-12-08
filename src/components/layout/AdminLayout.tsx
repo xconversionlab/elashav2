@@ -32,7 +32,7 @@ export function AdminLayout() {
   }, [loading, user, navigate, location.pathname, location.search, location.hash]);
 
   // Fail closed: only a profile explicitly marked as admin may enter this area.
-  const isAdmin = profile?.is_admin === true;
+  const isAdmin = profile?.id === user?.id && profile?.is_admin === true;
 
 
   async function handleSignOut() {
@@ -44,7 +44,7 @@ export function AdminLayout() {
   if (!user) return null;
   if (!isAdmin) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-neutral-50 px-4">
+      <div className="admin-workspace flex min-h-screen items-center justify-center bg-neutral-50 px-4">
         <div className="w-full max-w-md border border-neutral-200 bg-white p-8 text-center">
           <ShieldCheck className="mx-auto h-9 w-9 text-neutral-500" />
           <h1 className="mt-4 font-display text-2xl font-medium text-ink">Admin access required</h1>
@@ -59,10 +59,10 @@ export function AdminLayout() {
   }
 
   return (
-    <div className="flex min-h-screen bg-neutral-50">
+    <div className="admin-workspace flex min-h-screen bg-neutral-50">
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setSidebarOpen(false)} />}
       <aside className={cn(
-        'fixed lg:sticky top-0 z-40 h-screen w-64 flex-shrink-0 border-r border-neutral-200 bg-white transition-transform lg:translate-x-0',
+        'fixed lg:sticky top-0 z-40 h-screen w-64 flex-shrink-0 overflow-y-auto border-r border-neutral-200 bg-white transition-transform lg:translate-x-0',
         sidebarOpen ? 'translate-x-0' : '-translate-x-full'
       )}>
         <div className="flex h-16 items-center justify-between border-b border-neutral-200 px-6">
@@ -70,12 +70,13 @@ export function AdminLayout() {
             <img src="/logo-horizontal.png" alt="ELASHA" className="h-6 w-auto" />
             <span className="text-sm font-medium uppercase tracking-wider text-neutral-500">Admin</span>
           </Link>
-          <button onClick={() => setSidebarOpen(false)} className="lg:hidden text-neutral-400"><X className="h-5 w-5" /></button>
+          <button onClick={() => setSidebarOpen(false)} aria-label="Close admin navigation" className="lg:hidden text-neutral-400"><X className="h-5 w-5" /></button>
         </div>
         <nav className="p-4 space-y-1">
           {navItems.map(item => (
             <NavLink
               key={item.to}
+              onClick={() => setSidebarOpen(false)}
               to={item.to}
               end={item.end}
               className={({ isActive }) => cn(
@@ -88,11 +89,11 @@ export function AdminLayout() {
             </NavLink>
           ))}
         </nav>
-        <div className="absolute bottom-0 left-0 right-0 border-t border-neutral-200 p-4">
+        <div className="mt-4 border-t border-neutral-200 p-4">
           <Link to="/" className="text-xs text-neutral-500 hover:text-neutral-900">← Back to Store</Link>
         </div>
       </aside>
-      <div className="flex-1">
+      <div className="min-w-0 flex-1">
         <div className="flex h-16 items-center justify-between border-b border-neutral-200 bg-white px-4 lg:px-8">
           <div className="flex items-center gap-3">
             <button onClick={() => setSidebarOpen(true)} aria-label="Open admin navigation" className="lg:hidden text-neutral-600"><Menu className="h-5 w-5" /></button>

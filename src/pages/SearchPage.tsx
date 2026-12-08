@@ -1,5 +1,6 @@
-import { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { useMemo } from 'react';
+import { matchesProduct } from '@/lib/commerce';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useProducts } from '@/hooks/useCatalog';
 import { ProductCard } from '@/components/product/ProductCard';
 import { Search, Package } from 'lucide-react';
@@ -7,18 +8,12 @@ import { Reveal } from '@/components/motion/Reveal';
 import { EmptyState } from '@/components/ui/EmptyState';
 
 export function SearchPage() {
-  const { products, loading } = useProducts();
-  const [query, setQuery] = useState('');
+  const { products, loading, error, retry } = useProducts();
+  const [params, setParams] = useSearchParams();
+  const query = params.get('q') ?? '';
 
   const filtered = useMemo(() => {
-    if (!query.trim()) return products;
-    const q = query.toLowerCase();
-    return products.filter(
-      p =>
-        p.name.toLowerCase().includes(q) ||
-        p.description?.toLowerCase().includes(q) ||
-        p.collection?.name.toLowerCase().includes(q)
-    );
+    return products.filter(product => matchesProduct(product, query));
   }, [products, query]);
 
   return (
@@ -35,7 +30,8 @@ export function SearchPage() {
             <input
               autoFocus
               value={query}
-              onChange={e => setQuery(e.target.value)}
+              aria-label="Search products"
+              onChange={e => setParams({ q: e.target.value }, { replace: true })}
               placeholder="Search pieces, series, or graphics…"
               className="w-full border-b border-charcoal-border bg-transparent py-3 pl-8 pr-4 text-sm font-semibold text-bone placeholder:text-bone-muted/50 outline-none transition-colors focus:border-crimson"
             />
@@ -46,7 +42,7 @@ export function SearchPage() {
           {loading ? 'Searching collection…' : `${filtered.length} RESULT${filtered.length === 1 ? '' : 'S'} FOUND`}
         </p>
 
-        {loading ? (
+        {error ? <p role="alert" className="mt-6">{error} <button onClick={retry} className="underline">Retry</button></p> : loading ? (
           <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-12 md:grid-cols-3 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <div key={i} className="skeleton aspect-[4/5] w-full" />

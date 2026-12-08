@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import type { Profile } from '@/types';
@@ -22,39 +22,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const requestVersion = useRef(0);
+  const currentUserId = useRef<string | null>(null);
+
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setUser(data.session?.user ?? null);
-      if (data.session?.user) {
-        loadProfile(data.session.user.id);
-      } else {
-        setLoading(false);
-      }
-    });
-
+    let active = true;
+    let deferred: ReturnType<typeof setTimeout> | undefined;
+    // INITIAL_SESSION provides the starting session; avoid racing getSession
+    // against an account switch or logout.
     const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      if (!active) return;
+      const nextUser = newSession?.user ?? null;
+      const nextId = nextUser?.id ?? null;
       setSession(newSession);
-      setUser(newSession?.user ?? null);
-      if (newSession?.user) {
-        loadProfile(newSession.user.id);
-      } else {
+      setUser(nextUser);
+      if (deferred) clearTimeout(deferred);
+      const version = ++requestVersion.current;
+      const identityChanged = currentUserId.current !== nextId;
+      if (identityChanged) {
+        currentUserId.current = nextId;
         setProfile(null);
-        setLoading(false);
       }
+      if (!nextId) { setLoading(false); return; }
+      if (identityChanged || _event === 'INITIAL_SESSION') setLoading(true);
+      // Leave the auth callback before making another Supabase request.
+      deferred = setTimeout(() => {
+        void queryProfile(nextId, version);
+      }, 0);
     });
-
-    return () => listener.subscription.unsubscribe();
+    return () => {
+      active = false;
+      // Invalidate in-flight requests on unmount rather than capturing an old version.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      ++requestVersion.current;
+      if (deferred) clearTimeout(deferred);
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
-  async function loadProfile(userId: string) {
-    const { data } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle();
-    setProfile(data as Profile | null);
-    setLoading(false);
+  async function queryProfile(userId: string, version: number) {
+    try {
+      const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+      if (version === requestVersion.current && currentUserId.current === userId) {
+        setProfile(error ? null : data as Profile | null);
+        setLoading(false);
+      }
+    } catch {
+      if (version === requestVersion.current) { setProfile(null); setLoading(false); }
+    }
   }
 
   async function signIn(email: string, password: string) {
@@ -84,11 +99,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function signOut() {
     await supabase.auth.signOut();
+    ++requestVersion.current;
+    currentUserId.current = null;
     setProfile(null);
   }
 
   async function refreshProfile() {
-    if (user) await loadProfile(user.id);
+    if (user) await queryProfile(user.id, ++requestVersion.current);
   }
 
   return (

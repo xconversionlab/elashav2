@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
@@ -28,6 +28,8 @@ type RazorpaySuccess = {
   razorpay_signature: string;
 };
 
+type PaymentProof = RazorpaySuccess & { internal_order_id: string };
+
 type RazorpayFailure = { error?: { description?: string; reason?: string } };
 type RazorpayOptions = {
   key: string;
@@ -53,33 +55,47 @@ declare global {
   }
 }
 
+let scriptPromise: Promise<void> | null = null;
 function loadRazorpayCheckout(): Promise<void> {
-  if (window.Razorpay) return Promise.resolve(undefined);
-  return new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[data-razorpay-checkout]');
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Razorpay checkout could not be loaded. Check your connection and retry.')), { once: true });
-      return;
-    }
+  if (window.Razorpay) return Promise.resolve();
+  if (scriptPromise) return scriptPromise;
+  scriptPromise = new Promise<void>((resolve, reject) => {
     const script = document.createElement('script');
+    const fail = () => { clearTimeout(timer); script.remove(); reject(new Error('Razorpay could not be loaded. Check your connection and retry.')); };
+    const timer = setTimeout(fail, 15000);
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
-    script.dataset.razorpayCheckout = 'true';
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Razorpay checkout could not be loaded. Check your connection and retry.'));
+    script.onload = () => { clearTimeout(timer); if (window.Razorpay) resolve(); else fail(); };
+    script.onerror = fail;
     document.head.appendChild(script);
-  }).then(() => {
-    if (!window.Razorpay) throw new Error('Razorpay checkout loaded without its payment handler. Refresh and retry.');
-  });
+  }).finally(() => { scriptPromise = null; });
+  return scriptPromise;
+}
+
+function loadProof(userId: string | undefined): PaymentProof | null {
+  if (!userId) return null;
+  try {
+    const proof = JSON.parse(sessionStorage.getItem('elasha-payment-proof:' + userId) || 'null');
+    return proof && ['internal_order_id','razorpay_order_id','razorpay_payment_id','razorpay_signature'].every(key => typeof proof[key] === 'string' && proof[key]) ? proof : null;
+  } catch { return null; }
 }
 
 export function CheckoutPage() {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="px-6 py-20 text-center">Loading secure checkout…</div>;
+  return <CheckoutSession key={user?.id ?? 'guest'} />;
+}
+
+
+function CheckoutSession() {
   const { items, total, clearCart } = useCart();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const navigate = useNavigate();
   const checkoutEnabled = import.meta.env.VITE_ENABLE_CHECKOUT === 'true';
   const [submitting, setSubmitting] = useState(false);
+  const lock = useRef(false);
+  const [proof, setProof] = useState<PaymentProof | null>(() => loadProof(user?.id));
+  const [now, setNow] = useState(Date.now());
   const [pendingPayment, setPendingPayment] = useState<PreparedPayment | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isGatewayUnavailable, setIsGatewayUnavailable] = useState(false);
@@ -87,7 +103,7 @@ export function CheckoutPage() {
   const [shippingFeeInr, setShippingFeeInr] = useState<number | null>(null);
   const [shippingSettingsLoaded, setShippingSettingsLoaded] = useState(false);
   const [form, setForm] = useState({
-    first_name: '', last_name: '', email: '', phone: '',
+    first_name: profile?.first_name ?? '', last_name: profile?.last_name ?? '', email: user?.email ?? '', phone: profile?.phone ?? '',
     address: '', city: '', state: '', zip: '', country: 'India',
     notes: '',
   });
@@ -104,12 +120,42 @@ export function CheckoutPage() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (!pendingPayment) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [pendingPayment]);
+  const expired = !!pendingPayment && (!Number.isFinite(Date.parse(pendingPayment.reservation_expires_at)) || Date.parse(pendingPayment.reservation_expires_at) <= now);
+
+  async function verifyPayment(payment: PaymentProof) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const { data, error: verifyError } = await supabase.functions.invoke('verify-razorpay-payment', { body: payment });
+      if (verifyError) throw new Error('Payment verification is pending. Do not pay again; retry verification or contact ELASHA.');
+      if ((data?.payment_received && data?.review_required) || (data?.verified && data?.payment_status === 'paid')) {
+        try { sessionStorage.removeItem('elasha-payment-proof:' + user?.id); } catch { /* Storage unavailable */ }
+        setProof(null);
+        clearCart();
+        navigate('/account/orders/' + payment.internal_order_id, { replace: true });
+        return;
+      }
+      setNotice(data?.message || 'Payment is not yet confirmed. Do not pay again. Retry verification.');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not verify the payment. Do not pay again.');
+    } finally {
+      lock.current = false;
+      setSubmitting(false);
+    }
+  }
+
   function update(field: string, value: string) {
     setForm(prev => ({ ...prev, [field]: value }));
   }
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
+    if (lock.current || proof) return;
     if (!checkoutEnabled) {
       setError('Ordering is temporarily disabled while this ELASHA preview is being verified. Your cart is safe; no order or payment has been created.');
       return;
@@ -123,7 +169,7 @@ export function CheckoutPage() {
 
     // Address & Phone validation
     const phoneClean = form.phone.trim().replace(/\D/g, '');
-    if (!/^\d{10,12}$/.test(phoneClean)) {
+    if (!/^(?:91)?[6-9]\d{9}$/.test(phoneClean)) {
       setError('Please enter a valid 10-digit mobile phone number.');
       return;
     }
@@ -132,10 +178,13 @@ export function CheckoutPage() {
       return;
     }
 
+    if (form.country.trim().toLowerCase() === 'india' && !/^[1-9]\d{5}$/.test(form.zip.trim())) { setError('Enter a valid six-digit Indian PIN code.'); return; }
+
     if (pendingPayment) {
       setNotice('Your secure checkout is already prepared. Continue using the Pay securely button below.');
       return;
     }
+    lock.current = true;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -194,11 +243,13 @@ export function CheckoutPage() {
         throw new Error('The server checkout amount was invalid. No payment was opened; please retry.');
       }
 
+      setNow(Date.now());
       setPendingPayment(prepared);
       setNotice('Price and inventory have been verified by ELASHA. Review the confirmed total below, then continue to Razorpay. Your stock reservation expires at ' + new Date(prepared.reservation_expires_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) + '.');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not prepare checkout. Please retry.');
     } finally {
+      lock.current = false;
       setSubmitting(false);
     }
   }
@@ -208,7 +259,8 @@ export function CheckoutPage() {
       setError('Razorpay is disabled in this preview. No payment has been initiated.');
       return;
     }
-    if (!pendingPayment || submitting) return;
+    if (!pendingPayment || submitting || proof || lock.current || expired) return;
+    lock.current = true;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -229,42 +281,14 @@ export function CheckoutPage() {
         notes: { order_number: prepared.order_number },
         theme: { color: '#9e2638' },
         handler: async (response: RazorpaySuccess) => {
-          setSubmitting(true);
-          setError(null);
-          try {
-            const { data, error: verifyError } = await supabase.functions.invoke('verify-razorpay-payment', {
-              body: {
-                internal_order_id: prepared.internal_order_id,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-              },
-            });
-            if (verifyError) {
-              throw new Error('Payment details were returned, but server verification is pending. Do not pay again. Retry verification shortly or contact ELASHA.');
-            }
-            if (data?.payment_received && data?.review_required) {
-              clearCart();
-              navigate('/account/orders/' + prepared.internal_order_id, {
-                replace: true,
-                state: { paymentReviewRequired: true, message: data.message },
-              });
-              return;
-            }
-            if (data?.verified && data?.payment_status === 'paid') {
-              clearCart();
-              navigate('/account/orders/' + prepared.internal_order_id, { replace: true });
-              return;
-            }
-            setNotice(data?.message || 'Razorpay has not confirmed a captured payment yet. Do not pay again; you can retry this same checkout.');
-          } catch (caught) {
-            setError(caught instanceof Error ? caught.message : 'Payment verification is pending. Do not pay again; retry verification shortly.');
-          } finally {
-            setSubmitting(false);
-          }
+          const payment: PaymentProof = { ...response, internal_order_id: prepared.internal_order_id };
+          setProof(payment);
+          try { sessionStorage.setItem('elasha-payment-proof:' + user?.id, JSON.stringify(payment)); } catch { /* Retry still works in this view. */ }
+          await verifyPayment(payment);
         },
         modal: {
           ondismiss: () => {
+            lock.current = false;
             setSubmitting(false);
             setNotice('Payment window closed. Your prepared order is still available until the reservation expiry. You can reopen the same Razorpay checkout below.');
           },
@@ -272,14 +296,26 @@ export function CheckoutPage() {
       });
 
       checkout.on('payment.failed', (response: RazorpayFailure) => {
-        setSubmitting(false);
         setError(response.error?.description || 'Payment failed. Your cart and the prepared checkout are preserved so you can retry without creating another reservation.');
       });
       checkout.open();
     } catch (caught) {
+      lock.current = false;
       setSubmitting(false);
       setError(caught instanceof Error ? caught.message : 'Could not open Razorpay checkout.');
     }
+  }
+
+  if (proof) {
+    return <div className="bg-dark min-h-screen px-5 py-20 text-bone">
+      <div className="mx-auto max-w-lg space-y-5 border border-charcoal-border bg-charcoal p-7">
+        <h1 className="font-display text-3xl">Confirm your payment</h1>
+        <p>A payment response was received. Do not pay again. We will verify the original transaction with Razorpay.</p>
+        {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+        <Button disabled={submitting} onClick={() => { if (!lock.current) { lock.current = true; void verifyPayment(proof); } }}>{submitting ? 'Verifying…' : 'Retry payment verification'}</Button>
+        <Link className="block underline text-sm" to={'/account/orders/' + proof.internal_order_id}>View order reference</Link>
+      </div>
+    </div>;
   }
 
   if (items.length === 0) {
@@ -309,7 +345,7 @@ export function CheckoutPage() {
 
         {!user && (
           <div className="mt-6 border border-crimson/40 bg-crimson/10 p-4 text-xs font-bold text-bone rounded-sm">
-            Please <Link to="/login" className="underline font-bold text-crimson-light hover:text-bone">log in</Link> or <Link to="/register" className="underline font-bold text-crimson-light hover:text-bone">create an account</Link> before paying.
+            Please <Link to="/login" state={{ from: { pathname: '/checkout' } }} className="underline font-bold text-crimson-light hover:text-bone">log in</Link> or <Link to="/register" className="underline font-bold text-crimson-light hover:text-bone">create an account</Link> before paying.
           </div>
         )}
 
@@ -320,15 +356,15 @@ export function CheckoutPage() {
               <Input label="First Name" required value={form.first_name} disabled={!!pendingPayment} onChange={e => update('first_name', e.target.value)} placeholder="e.g. Rahul" />
               <Input label="Last Name" required value={form.last_name} disabled={!!pendingPayment} onChange={e => update('last_name', e.target.value)} placeholder="e.g. Sharma" />
             </div>
-            <Input label="Email Address" type="email" required value={form.email} disabled={!!pendingPayment} onChange={e => update('email', e.target.value)} placeholder="e.g. rahul@example.com" />
-            <Input label="10-Digit Mobile Number" required value={form.phone} disabled={!!pendingPayment} onChange={e => update('phone', e.target.value)} placeholder="10-digit phone number (e.g. 9876543210)" />
+            <Input label="Email Address" type="email" autoComplete="email" required value={form.email} disabled={!!pendingPayment} onChange={e => update('email', e.target.value)} placeholder="e.g. rahul@example.com" />
+            <Input label="10-Digit Mobile Number" type="tel" autoComplete="tel" required value={form.phone} disabled={!!pendingPayment} onChange={e => update('phone', e.target.value)} placeholder="10-digit phone number (e.g. 9876543210)" />
             <Input label="Street Address & Flat / House No." required value={form.address} disabled={!!pendingPayment} onChange={e => update('address', e.target.value)} placeholder="Door no., building, street" />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input label="City" required value={form.city} disabled={!!pendingPayment} onChange={e => update('city', e.target.value)} placeholder="City" />
               <Input label="State" required value={form.state} disabled={!!pendingPayment} onChange={e => update('state', e.target.value)} placeholder="State" />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input label="PIN Code" required value={form.zip} disabled={!!pendingPayment} onChange={e => update('zip', e.target.value)} placeholder="6-digit PIN code" />
+              <Input label="PIN Code" inputMode="numeric" autoComplete="postal-code" required value={form.zip} disabled={!!pendingPayment} onChange={e => update('zip', e.target.value)} placeholder="6-digit PIN code" />
               <Input label="Country" required value={form.country} disabled={!!pendingPayment} onChange={e => update('country', e.target.value)} />
             </div>
             <Textarea label="Special Studio Instructions (optional)" rows={3} value={form.notes} disabled={!!pendingPayment} onChange={e => update('notes', e.target.value)} placeholder="Delivery landmarks or special requests..." />
@@ -397,10 +433,15 @@ export function CheckoutPage() {
                   {!checkoutEnabled ? 'Ordering Disabled in Preview' : submitting ? 'Securing checkout…' : 'Verify Price & Reserve Stock'}
                 </Button>
               ) : (
-                <Button type="button" onClick={() => void handlePayNow()} disabled={!checkoutEnabled || submitting} className="mt-6 w-full bg-crimson text-bone hover:bg-crimson-light font-bold text-xs uppercase tracking-[0.2em] py-4 transition-all duration-300 shadow-lg shadow-crimson/25 rounded-sm" size="lg">
+                <Button type="button" onClick={() => void handlePayNow()} disabled={!checkoutEnabled || submitting || expired} className="mt-6 w-full bg-crimson text-bone hover:bg-crimson-light font-bold text-xs uppercase tracking-[0.2em] py-4 transition-all duration-300 shadow-lg shadow-crimson/25 rounded-sm" size="lg">
                   <CreditCard className="mr-2 h-4 w-4" /> {submitting ? 'Connecting to Razorpay…' : 'Pay ' + formatPrice(pendingPayment.total) + ' with Razorpay'}
                 </Button>
               )}
+              {expired && <div className="mt-4 text-xs" role="status">
+                <p>Stock reservation expired. If you attempted payment, check your order history before starting another checkout.</p>
+                <Link to={'/account/orders/' + pendingPayment?.internal_order_id} className="underline">Check order status</Link>
+                <button type="button" className="ml-3 underline" onClick={() => { setPendingPayment(null); setError(null); setNotice(null); }}>Prepare a new checkout</button>
+              </div>}
               {!pendingPayment && !isGatewayUnavailable && <p className="mt-3 text-center text-[10px] leading-relaxed text-bone-muted">Your final total is recalculated by ELASHA's secure checkout before payment opens.</p>}
             </div>
           </div>

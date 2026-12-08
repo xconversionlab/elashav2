@@ -27,11 +27,26 @@ export async function deleteStorageObjectObservable(
     return { success: true, bucket, path: '' };
   }
 
-  const path = decodeURIComponent(parts[1]);
+  let path: string;
+  try {
+    const parsed = new URL(fullUrl);
+    const expected = new URL(import.meta.env.VITE_SUPABASE_URL || 'https://placeholder.supabase.co');
+    const prefix = '/storage/v1/object/public/' + bucket + '/';
+    if (parsed.origin !== expected.origin || !parsed.pathname.startsWith(prefix)) return { success: true, bucket, path: '' };
+    path = decodeURIComponent(parsed.pathname.slice(prefix.length));
+    if (!path || path.split('/').some(segment => segment === '..' || segment === '.')) return { success: false, bucket, path: '', error: 'Invalid storage path.' };
+  } catch {
+    return { success: false, bucket, path: '', error: 'Invalid storage URL.' };
+  }
   let lastError: string | undefined;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    const { error } = await supabase.storage.from(bucket).remove([path]);
+    let error: { message: string } | null;
+    try {
+      ({ error } = await supabase.storage.from(bucket).remove([path]));
+    } catch (caught) {
+      error = { message: caught instanceof Error ? caught.message : 'Storage unavailable' };
+    }
     if (!error) {
       console.info(`[Storage Cleanup Success] Bucket: ${bucket}, Path: ${path}`);
       return { success: true, bucket, path };

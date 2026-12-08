@@ -19,7 +19,11 @@ const STORAGE_KEY = 'elasha_cart';
 function loadStoredCart(): CartItem[] {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    return stored ? (JSON.parse(stored) as CartItem[]) : [];
+    const parsed: unknown = stored ? JSON.parse(stored) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is CartItem => !!item && typeof item.id === 'string'
+      && typeof item.product_name === 'string' && Number.isFinite(item.price) && item.price >= 0
+      && Number.isInteger(item.quantity) && item.quantity > 0 && item.quantity <= 99);
   } catch {
     return [];
   }
@@ -46,7 +50,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (existing && !item.is_custom) {
         return prev.map(i =>
           i.id === existing.id
-            ? { ...i, quantity: i.quantity + item.quantity }
+            ? { ...i, max_quantity: item.max_quantity, quantity: Math.min(item.max_quantity ?? 99, 99, i.quantity + item.quantity) }
             : i
         );
       }
@@ -60,8 +64,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }
 
   function updateQuantity(id: string, quantity: number) {
-    if (quantity < 1) return;
-    setItems(prev => prev.map(i => (i.id === id ? { ...i, quantity } : i)));
+    if (!Number.isInteger(quantity) || quantity < 1) return;
+    setItems(prev => prev.map(i => (i.id === id ? { ...i, quantity: Math.min(i.max_quantity ?? 99, 99, quantity) } : i)));
   }
 
   function clearCart() {

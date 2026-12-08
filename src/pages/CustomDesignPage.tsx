@@ -82,7 +82,7 @@ export function CustomDesignPage() {
           setBackArtworkName(result.name);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Upload failed. Please try a PNG or JPG file.');
+        setError(err instanceof Error ? err.message : 'Upload failed. Please try a PNG, JPG or WebP file.');
       } finally {
         setUploading(false);
       }
@@ -652,10 +652,10 @@ export function CustomDesignPage() {
                 <label className="mt-3 flex cursor-pointer items-center justify-center border-2 border-dashed border-charcoal-border bg-charcoal/30 py-10 text-xs font-bold uppercase tracking-wider text-bone-muted transition-colors hover:border-crimson hover:text-bone rounded-sm">
                   <Upload className="mr-2 h-5 w-5 text-crimson" strokeWidth={1.5} />
                   {uploading ? 'Uploading artwork…' : 'Upload artwork for ' + activeSide}
-                  <input type="file" accept="image/png,image/jpeg" className="hidden" disabled={uploading} onChange={handleFileInput} />
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={uploading} onChange={handleFileInput} />
                 </label>
               )}
-              <p className="mt-3 text-[10px] leading-relaxed text-bone-muted">PNG or JPG · Up to 25 MB per image. Front and back artwork are stored separately; switch views above to upload a different file and set its own position, scale and rotation.</p>
+              <p className="mt-3 text-[10px] leading-relaxed text-bone-muted">PNG, JPG or WebP · Up to 25 MB per image. Front and back artwork are stored separately; switch views above to upload a different file and set its own position, scale and rotation.</p>
             </Reveal>
 
             {error && <p className="text-xs font-bold text-crimson-light bg-crimson/10 border border-crimson/30 p-3 rounded-sm">{error}</p>}

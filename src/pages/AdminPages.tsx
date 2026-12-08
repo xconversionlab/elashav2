@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isPaidOrder, allowedFulfilmentStatuses, downloadCsv } from '@/lib/commerce';
+import { readAll } from '@/lib/pagination';
 import { supabase } from '@/lib/supabase';
 import { deleteStorageObjectObservable } from '@/lib/storageCleanup';
 import { formatPrice, formatDate, cn } from '@/lib/utils';
@@ -27,11 +29,11 @@ export function AdminOverviewPage() {
     else setLoading(true);
     setLoadError('');
     const [ordersRes, productsRes, designsRes, variantsRes, customersRes, xsSizesRes] = await Promise.all([
-      supabase.from('orders').select('id,user_id,order_number,status,total,created_at,updated_at,shipping_address,customer_notes').order('created_at', { ascending: false }),
-      supabase.from('products').select('*').order('sort_order'),
-      supabase.from('custom_designs').select('*').order('created_at', { ascending: false }),
-      supabase.from('product_variants').select('id,product_id,size_id,colour_id,sku,stock,price_override,created_at').order('created_at'),
-      supabase.from('profiles').select('id,first_name,last_name').order('created_at', { ascending: false }),
+      readAll((from, to) => supabase.from('orders').select('id,user_id,order_number,status,payment_status,total,created_at,updated_at,shipping_address,customer_notes').order('created_at', { ascending: false }).order('id').range(from, to)),
+      readAll((from, to) => supabase.from('products').select('*').order('sort_order').order('id').range(from, to)),
+      readAll((from, to) => supabase.from('custom_designs').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
+      readAll((from, to) => supabase.from('product_variants').select('id,product_id,size_id,colour_id,sku,stock,price_override,created_at').order('created_at').order('id').range(from, to)),
+      readAll((from, to) => supabase.from('profiles').select('id,first_name,last_name').order('created_at', { ascending: false }).order('id').range(from, to)),
       supabase.from('sizes').select('id').eq('label', 'XS'),
     ]);
     const errors = [ordersRes.error, productsRes.error, designsRes.error, variantsRes.error, customersRes.error, xsSizesRes.error].filter(Boolean);
@@ -49,7 +51,7 @@ export function AdminOverviewPage() {
   useEffect(() => { void loadDashboard(); }, []);
 
   const metrics = useMemo(() => {
-    const activeOrders = orders.filter(order => order.status !== 'cancelled');
+    const activeOrders = orders.filter(isPaidOrder);
     const today = new Date();
     const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).getTime();
@@ -59,7 +61,7 @@ export function AdminOverviewPage() {
       revenue: activeOrders.reduce((sum, order) => sum + Number(order.total || 0), 0),
       monthRevenue: monthOrders.reduce((sum, order) => sum + Number(order.total || 0), 0),
       todayOrders: todayOrders.length,
-      openOrders: orders.filter(order => ['pending', 'processing', 'shipped'].includes(order.status)).length,
+      openOrders: orders.filter(order => isPaidOrder(order) && ['pending', 'processing', 'shipped'].includes(order.status)).length,
       products: products.length,
       publishedProducts: products.filter(product => product.is_published).length,
       customers: customers.length,
@@ -85,7 +87,7 @@ export function AdminOverviewPage() {
     return Array.from({ length: 7 }, (_, index) => {
       const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (6 - index));
       const key = date.toDateString();
-      const total = orders.filter(order => order.status !== 'cancelled' && new Date(order.created_at).toDateString() === key)
+      const total = orders.filter(order => isPaidOrder(order) && new Date(order.created_at).toDateString() === key)
         .reduce((sum, order) => sum + Number(order.total || 0), 0);
       return { label: date.toLocaleDateString('en-IN', { weekday: 'short' }), total };
     });
@@ -97,7 +99,7 @@ export function AdminOverviewPage() {
   }
 
   const metricCards = [
-    { label: 'All-time revenue', value: formatPrice(metrics.revenue), note: `${formatPrice(metrics.monthRevenue)} this month`, icon: CircleDollarSign, tint: 'text-emerald-700', to: '/admin/orders' },
+    { label: 'Collected sales', value: formatPrice(metrics.revenue), note: `${formatPrice(metrics.monthRevenue)} this month`, icon: CircleDollarSign, tint: 'text-emerald-700', to: '/admin/orders' },
     { label: 'Open orders', value: metrics.openOrders, note: `${metrics.todayOrders} placed today`, icon: ClipboardList, tint: 'text-blue-700', to: '/admin/orders' },
     { label: 'Live products', value: metrics.publishedProducts, note: `${metrics.products} products total`, icon: ShoppingBag, tint: 'text-neutral-900', to: '/admin/products' },
     { label: 'Customers', value: metrics.customers, note: 'Registered profiles', icon: Users, tint: 'text-violet-700', to: '/admin/customers' },
@@ -120,7 +122,7 @@ export function AdminOverviewPage() {
       {loadError && <div role="alert" className="border border-red-200 bg-red-50 p-4 text-sm text-red-800"><strong>Some dashboard data could not load.</strong><p className="mt-1 break-words">{loadError}</p><p className="mt-1 text-xs">Check the admin account and the Supabase admin policies before relying on these figures.</p></div>}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {metricCards.map(card => (
+        {!loadError && metricCards.map(card => (
           <Link key={card.label} to={card.to} className="group border border-neutral-200 bg-white p-5 transition-colors hover:border-neutral-400">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -137,10 +139,10 @@ export function AdminOverviewPage() {
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.4fr_1fr]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.4fr_1fr]" hidden={!!loadError}>
         <section className="border border-neutral-200 bg-white p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
-            <div><h2 className="font-display text-xl font-medium text-ink">Sales pulse</h2><p className="mt-1 text-xs text-neutral-500">Non-cancelled order totals by day · last 7 days</p></div>
+            <div><h2 className="font-display text-xl font-medium text-ink">Sales pulse</h2><p className="mt-1 text-xs text-neutral-500">Captured order totals by day · last 7 days</p></div>
             <TrendingUp className="h-5 w-5 text-neutral-500" />
           </div>
           <div className="mt-6 flex h-40 items-end gap-3 sm:gap-5">
@@ -215,8 +217,8 @@ export function AdminProductsPage() {
   async function load() {
     setLoading(true);
     const [productResult, stockResult, collectionResult] = await Promise.all([
-      supabase.from('products').select('*, collection:collections(*)').order('sort_order'),
-      supabase.from('product_variants').select('product_id,stock'),
+      readAll((from, to) => supabase.from('products').select('*, collection:collections(*)').order('sort_order').order('id').range(from, to)),
+      readAll((from, to) => supabase.from('product_variants').select('product_id,stock').order('id').range(from, to)),
       supabase.from('collections').select('*').order('name'),
     ]);
     if (productResult.error || stockResult.error || collectionResult.error) {
@@ -743,8 +745,8 @@ export function AdminOrdersPage() {
   const load = useCallback(async () => {
     setActionError('');
     const [ordersRes, customersRes] = await Promise.all([
-      supabase.from('orders').select('*, order_items(*)').order('created_at', { ascending: false }),
-      supabase.from('profiles').select('id,first_name,last_name,phone'),
+      readAll((from, to) => supabase.from('orders').select('*, order_items(*)').order('created_at', { ascending: false }).order('id').range(from, to)),
+      readAll((from, to) => supabase.from('profiles').select('id,first_name,last_name,phone').order('id').range(from, to)),
     ]);
     if (ordersRes.error || customersRes.error) {
       setActionError([ordersRes.error?.message, customersRes.error?.message].filter(Boolean).join(' · '));
@@ -758,7 +760,11 @@ export function AdminOrdersPage() {
 
   async function updateStatus(id: string, status: string) {
     setActionError('');
-    const { error } = await supabase.from('orders').update({ status }).eq('id', id);
+    const current = orders.find(order => order.id === id);
+    if (!current || !allowedFulfilmentStatuses(current).includes(status as Order['status']) || status === current.status) return;
+    const { data, error } = await supabase.from('orders').update({ status }).eq('id', id)
+      .eq('status', current.status).eq('payment_status', 'paid').select('id').maybeSingle();
+    if (!error && !data) { setActionError('Order changed. Refresh and try again.'); return; }
     if (error) {
       setActionError(error.message);
       return;
@@ -809,6 +815,7 @@ export function AdminOrdersPage() {
           <h1 className="mt-2 font-display text-3xl font-medium tracking-tightest text-ink">Orders</h1>
           <p className="mt-2 text-sm text-neutral-500">{orders.length} orders · Update status and review shipping details.</p>
         </div>
+        <Button variant="outline" disabled={!filtered.length || !!actionError} onClick={() => downloadCsv('elasha-orders.csv', [['Order','Placed','Payment','Fulfilment','Total INR'], ...filtered.map(order => [order.order_number, order.created_at, order.payment_status, order.status, order.total])])}>Export filtered orders</Button>
         <div className="relative w-full sm:max-w-sm">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
           <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search order, customer, phone, item…" className="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-3 text-sm" />
@@ -855,15 +862,15 @@ export function AdminOrdersPage() {
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-xs text-neutral-500">Placed {formatDate(order.created_at)}</p>
+                    <p className="mt-1 text-xs text-neutral-500">Placed {formatDate(order.created_at)}</p><p className="mt-2"><Badge variant={isPaidOrder(order) ? 'success' : 'warning'}>Payment: {order.payment_status ?? 'Unknown'}</Badge></p>
                     <p className="mt-3 text-sm font-medium text-neutral-900">{customer?.name ?? 'Customer'}</p>
                     {customer?.phone && <p className="mt-1 text-xs text-neutral-500">{customer.phone}</p>}
                     <p className="mt-1 break-all text-[10px] text-neutral-400">Customer ID: {order.user_id}</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="font-display text-2xl font-medium text-ink">{formatPrice(order.total)}</span>
-                    <Select value={order.status} onChange={e => void updateStatus(order.id, e.target.value)} className="w-40 text-xs">
-                      {statuses.map(status => <option key={status} value={status}>{status}</option>)}
+                    <Select aria-label="Fulfilment status" disabled={allowedFulfilmentStatuses(order).length === 1} value={order.status} onChange={e => void updateStatus(order.id, e.target.value)} className="w-40 text-xs">
+                      {allowedFulfilmentStatuses(order).map(status => <option key={status} value={status}>{status}</option>)}
                     </Select>
                   </div>
                 </div>
@@ -1008,15 +1015,15 @@ export function AdminCustomersPage() {
 
   useEffect(() => {
     Promise.all([
-      supabase.from('profiles').select('id,first_name,last_name,phone,created_at').order('created_at', { ascending: false }),
-      supabase.from('orders').select('user_id,total,status'),
+      readAll((from, to) => supabase.from('profiles').select('id,first_name,last_name,phone,created_at').order('created_at', { ascending: false }).order('id').range(from, to)),
+      readAll((from, to) => supabase.from('orders').select('user_id,total,status,payment_status').order('id').range(from, to)),
     ]).then(([profilesRes, ordersRes]) => {
       if (profilesRes.error || ordersRes.error) setLoadError([profilesRes.error?.message, ordersRes.error?.message].filter(Boolean).join(' · '));
       const orderMap = new Map<string, { count: number; total: number }>();
-      (ordersRes.data as { user_id: string; total: number; status: string }[] | null)?.forEach(order => {
+      (ordersRes.data as { user_id: string; total: number; status: string; payment_status: Order['payment_status'] }[] | null)?.forEach(order => {
         const existing = orderMap.get(order.user_id) ?? { count: 0, total: 0 };
         existing.count++;
-        if (order.status !== 'cancelled') existing.total += Number(order.total || 0);
+        if (isPaidOrder(order)) existing.total += Number(order.total || 0);
         orderMap.set(order.user_id, existing);
       });
       const customerProfiles = (profilesRes.data as CustomerProfile[]) ?? [];
@@ -1644,11 +1651,15 @@ export function AdminSettingsPage() {
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
+  const [loadingSettings, setLoadingSettings] = useState(true);
   const [cleanupFailures, setCleanupFailures] = useState<Array<{ id: string; bucket_id: string; object_path: string; reason: string; attempt_count: number }>>([]);
   const [loadingFailures, setLoadingFailures] = useState(true);
 
   useEffect(() => {
-    supabase.from('admin_settings').select('*').then(({ data }) => {
+    supabase.from('admin_settings').select('*').then(({ data, error }) => {
+      if (error) setSettingsError('Could not load store settings: ' + error.message);
+      setLoadingSettings(false);
       const map: Record<string, string> = {};
       (data as { key: string; value: string }[])?.forEach(s => { map[s.key] = s.value; });
       setSettings(map);
@@ -1659,27 +1670,39 @@ export function AdminSettingsPage() {
 
   async function loadCleanupFailures() {
     setLoadingFailures(true);
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('storage_cleanup_failures')
       .select('*')
       .eq('resolved', false)
       .order('created_at', { ascending: false });
+    if (error) setSettingsError('Could not load cleanup audit: ' + error.message);
     setCleanupFailures(data || []);
     setLoadingFailures(false);
   }
 
   async function handleMarkResolved(id: string) {
-    await supabase.from('storage_cleanup_failures').update({ resolved: true, updated_at: new Date().toISOString() }).eq('id', id);
+    const { error } = await supabase.from('storage_cleanup_failures').update({ resolved: true, updated_at: new Date().toISOString() }).eq('id', id);
+    if (error) { setSettingsError(error.message); return; }
     loadCleanupFailures();
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    setSaving(true);
-    for (const [key, value] of Object.entries(settings)) {
-      await supabase.from('admin_settings').upsert({ key, value });
+    setSettingsError('');
+    setSaved(false);
+    const fee = settings.shipping_fee_inr?.trim() ?? '';
+    if (fee && (!Number.isFinite(Number(fee)) || Number(fee) < 0 || Math.abs(Math.round(Number(fee) * 100) - Number(fee) * 100) > 1e-6)) {
+      setSettingsError('Enter a non-negative shipping fee with up to two decimal places.');
+      return;
     }
+    setSaving(true);
+    const { error } = await supabase.from('admin_settings').upsert([
+      { key: 'store_name', value: settings.store_name ?? '' },
+      { key: 'store_tagline', value: settings.store_tagline ?? '' },
+      { key: 'shipping_fee_inr', value: fee },
+    ]);
     setSaving(false);
+    if (error) { setSettingsError(error.message); return; }
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
   }
@@ -1688,13 +1711,15 @@ export function AdminSettingsPage() {
     <div className="space-y-10">
       <div>
         <h1 className="font-display text-2xl font-medium tracking-tightest text-ink">Settings</h1>
+        {settingsError && <p role="alert" className="mt-3 border border-red-200 bg-red-50 p-3 text-sm text-red-800">{settingsError}</p>}
+        <p className="my-4 text-sm"><Badge variant={settings.shipping_fee_inr?.trim() && Number(settings.shipping_fee_inr) >= 0 ? 'success' : 'warning'}>{settings.shipping_fee_inr?.trim() && Number(settings.shipping_fee_inr) >= 0 ? 'Shipping configured' : 'Shipping fee not configured — checkout blocked'}</Badge></p>
         <form onSubmit={handleSave} className="mt-6 max-w-lg space-y-4">
           <Input label="Store Name" value={settings.store_name ?? ''} onChange={e => setSettings(p => ({ ...p, store_name: e.target.value }))} />
           <Input label="Store Tagline" value={settings.store_tagline ?? ''} onChange={e => setSettings(p => ({ ...p, store_tagline: e.target.value }))} />
-          <Input label="Standard Shipping Fee (INR)" type="number" value={settings.shipping_fee_inr ?? ''} onChange={e => setSettings(p => ({ ...p, shipping_fee_inr: e.target.value }))} />
+          <Input label="Standard Shipping Fee (INR)" type="number" min="0" step="0.01" value={settings.shipping_fee_inr ?? ''} onChange={e => setSettings(p => ({ ...p, shipping_fee_inr: e.target.value }))} />
           <p className="text-xs text-neutral-500">Enter the actual flat shipping fee charged per order. Leave blank until confirmed; enter 0 only if free shipping is intentionally configured. Checkout stays blocked while this field is blank or invalid.</p>
           <div className="flex items-center gap-4">
-            <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Settings'}</Button>
+            <Button type="submit" disabled={saving || loadingSettings}>{saving ? 'Saving...' : 'Save Settings'}</Button>
             {saved && <span className="text-xs text-green-600">Saved</span>}
           </div>
         </form>

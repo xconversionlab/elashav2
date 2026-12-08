@@ -29,6 +29,7 @@ export interface Product {
   created_at: string;
   updated_at: string;
   collection?: Collection | null;
+  availability?: { stock: number; size: { label: string } | null }[];
 }
 
 export interface Size {
@@ -164,6 +165,7 @@ export interface CartItem {
   price: number;
   quantity: number;
   is_custom: boolean;
+  max_quantity?: number;
   custom_design_id?: string;
   artwork_url?: string;
 }

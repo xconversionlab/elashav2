@@ -5,7 +5,7 @@ const MAX_DIMENSION = 512;
 // The inline fallback is stored in the cart (localStorage) and posted to
 // custom_designs, so keep the encoded payload small enough to stay fast.
 const MAX_INLINE_CHARS = 400_000;
-const ALLOWED_TYPES = ['image/png', 'image/jpeg'];
+const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
 export interface ArtworkUploadResult {
   url: string;
@@ -24,10 +24,12 @@ async function validateFileHeader(file: File): Promise<boolean> {
       if (arr[0] === 0xff && arr[1] === 0xd8 && arr[2] === 0xff) return resolve(true);
       // PNG: 89 50 4E 47
       if (arr[0] === 0x89 && arr[1] === 0x50 && arr[2] === 0x4e && arr[3] === 0x47) return resolve(true);
+      // WebP: RIFF....WEBP
+      if (arr.length >= 12 && String.fromCharCode(...arr.slice(0,4)) === 'RIFF' && String.fromCharCode(...arr.slice(8,12)) === 'WEBP') return resolve(true);
       resolve(false);
     };
     reader.onerror = () => resolve(false);
-    reader.readAsArrayBuffer(file.slice(0, 8));
+    reader.readAsArrayBuffer(file.slice(0, 12));
   });
 }
 
@@ -78,15 +80,15 @@ export async function uploadArtwork(file: File, userId: string): Promise<Artwork
     throw new Error('Image is too large. Maximum size is 25 MB.');
   }
   if (!ALLOWED_TYPES.includes(file.type)) {
-    throw new Error('Please upload a PNG or JPG image.');
+    throw new Error('Please upload a PNG, JPG or WebP image.');
   }
   const isValidHeader = await validateFileHeader(file);
   if (!isValidHeader) {
     throw new Error('Invalid or corrupted image file content.');
   }
 
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? 'png';
-  const path = `${userId}/${Date.now()}.${ext}`;
+  const ext = file.type === 'image/webp' ? 'webp' : file.type === 'image/png' ? 'png' : 'jpg';
+  const path = `${userId}/${crypto.randomUUID()}.${ext}`;
 
   const { error } = await supabase.storage.from('artwork').upload(path, file);
   if (!error) {

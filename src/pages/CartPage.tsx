@@ -54,11 +54,11 @@ export function CartPage() {
                   <p className="mt-2 font-mono text-sm text-bone">{formatPrice(item.price)}</p>
                   <div className="mt-3 flex items-center gap-4">
                     <div className="flex items-center border border-charcoal-border bg-charcoal rounded-sm">
-                      <button onClick={() => updateQuantity(item.id, item.quantity - 1)} className="px-3 py-1 text-bone-muted transition-colors hover:text-bone hover:bg-charcoal-light" aria-label="Decrease">
+                      <button disabled={item.quantity <= 1} onClick={() => updateQuantity(item.id, item.quantity - 1)} className="px-3 py-1 text-bone-muted transition-colors hover:text-bone hover:bg-charcoal-light" aria-label="Decrease">
                         <Minus className="h-3 w-3" />
                       </button>
                       <span className="px-4 py-1 text-xs font-mono text-bone">{item.quantity}</span>
-                      <button onClick={() => updateQuantity(item.id, item.quantity + 1)} className="px-3 py-1 text-bone-muted transition-colors hover:text-bone hover:bg-charcoal-light" aria-label="Increase">
+                      <button disabled={item.quantity >= Math.min(item.max_quantity ?? 99, 99)} onClick={() => updateQuantity(item.id, item.quantity + 1)} className="px-3 py-1 text-bone-muted transition-colors hover:text-bone hover:bg-charcoal-light" aria-label="Increase">
                         <Plus className="h-3 w-3" />
                       </button>
                     </div>

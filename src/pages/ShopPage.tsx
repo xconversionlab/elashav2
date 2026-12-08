@@ -1,4 +1,7 @@
-import { useState, useMemo } from 'react';
+import { getRecentProducts } from '@/lib/recentProducts';
+import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { matchesProduct } from '@/lib/commerce';
 import { useProducts } from '@/hooks/useCatalog';
 import { ProductCard } from '@/components/product/ProductCard';
 import { Select } from '@/components/ui/Input';
@@ -8,10 +11,26 @@ import { Reveal } from '@/components/motion/Reveal';
 import { cn, isTShirtProduct } from '@/lib/utils';
 
 export function ShopPage() {
-  const { products, loading } = useProducts();
-  const [sort, setSort] = useState('featured');
-  const [collection, setCollection] = useState('all');
-  const [category, setCategory] = useState('tees');
+  const { products, loading, error, retry } = useProducts();
+  const [recentIds] = useState(getRecentProducts);
+  const recent = recentIds.flatMap(id => products.filter(product => product.id === id)).slice(0, 4);
+  const [params, setParams] = useSearchParams();
+  const sort = params.get('sort') || 'featured';
+  const collection = params.get('collection') || 'all';
+  const category = params.get('category') || 'tees';
+  const query = params.get('q') || '';
+  const size = params.get('size') || 'all';
+  const inStock = params.get('available') === '1';
+  const budget = params.get('budget') || 'all';
+  function filter(key: string, value: string) {
+    setParams(previous => {
+      const next = new URLSearchParams(previous);
+      if (!value || (value === 'all' && key !== 'category')) next.delete(key);
+      else next.set(key, value);
+      return next;
+    }, { replace: true });
+  }
+  const sizes = useMemo(() => Array.from(new Set(products.flatMap(product => (product.availability ?? []).map(variant => variant.size?.label).filter((label): label is string => !!label && label !== 'XS')))), [products]);
 
   const collections = useMemo(() => {
     const set = new Map<string, string>();
@@ -22,7 +41,9 @@ export function ShopPage() {
   }, [products]);
 
   const filtered = useMemo(() => {
-    let result = [...products];
+    let result = products.filter(product => matchesProduct(product, query)
+      && (budget === 'all' || product.price <= Number(budget))
+      && (!(inStock || size !== 'all') || product.availability?.some(v => v.stock > 0 && v.size?.label !== 'XS' && (size === 'all' || v.size?.label === size))));
     if (category === 'tees') result = result.filter(isTShirtProduct);
     if (collection !== 'all') {
       result = result.filter(p => p.collection?.slug === collection);
@@ -34,6 +55,9 @@ export function ShopPage() {
       case 'price-high':
         result.sort((a, b) => b.price - a.price);
         break;
+      case 'newest':
+        result.sort((a, b) => b.created_at.localeCompare(a.created_at));
+        break;
       case 'name':
         result.sort((a, b) => a.name.localeCompare(b.name));
         break;
@@ -41,7 +65,7 @@ export function ShopPage() {
         result.sort((a, b) => (b.featured ? 1 : 0) - (a.featured ? 1 : 0));
     }
     return result;
-  }, [products, sort, collection, category]);
+  }, [products, sort, collection, category, query, size, inStock, budget]);
 
   return (
     <div className="bg-dark min-h-screen text-bone">
@@ -68,16 +92,23 @@ export function ShopPage() {
       </header>
 
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-        <div className="sticky top-16 z-30 mb-10 flex flex-wrap items-center justify-between gap-4 border-b border-charcoal-border/80 bg-dark/95 py-4 backdrop-blur-md">
+        <div className="mb-4 flex flex-wrap items-center gap-3 border-b border-charcoal-border pb-4">
+          <input aria-label="Search catalogue" placeholder="Search pieces, artwork or collection" value={query} onChange={e => filter('q', e.target.value)} className="min-w-0 flex-1 border border-charcoal-border bg-charcoal px-4 py-3 text-sm" />
+          <Select aria-label="Size in stock" value={size} onChange={e => filter('size', e.target.value)}><option value="all">Any size</option>{sizes.map(label => <option key={label}>{label}</option>)}</Select>
+          <Select aria-label="Maximum price" value={budget} onChange={e => filter('budget', e.target.value)}><option value="all">Any price</option><option value="999">Up to ₹999</option><option value="1499">Up to ₹1,499</option><option value="2499">Up to ₹2,499</option></Select>
+          <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={inStock} onChange={e => filter('available', e.target.checked ? '1' : '')} /> In stock only</label>
+          <button className="text-xs underline" onClick={() => setParams({})}>Reset filters</button>
+        </div>
+        <div className="mb-10 lg:sticky lg:top-16 lg:z-30 flex flex-wrap items-center justify-between gap-4 border-b border-charcoal-border/80 bg-dark/95 py-4 backdrop-blur-md">
           <div className="flex flex-wrap items-center gap-4 w-full sm:w-auto">
             <div className="w-full sm:w-48">
-              <Select value={category} onChange={e => setCategory(e.target.value)} className="bg-charcoal text-bone border-charcoal-border">
+              <Select aria-label="Product category" value={category} onChange={e => filter('category', e.target.value)} className="bg-charcoal text-bone border-charcoal-border">
                 <option value="tees">T-Shirts First</option>
                 <option value="all">All Pieces</option>
               </Select>
             </div>
             <div className="w-full sm:w-56">
-              <Select value={collection} onChange={e => setCollection(e.target.value)} className="bg-charcoal text-bone border-charcoal-border">
+              <Select aria-label="Collection" value={collection} onChange={e => filter('collection', e.target.value)} className="bg-charcoal text-bone border-charcoal-border">
                 <option value="all">All Collections</option>
                 {collections.map(([slug, name]) => (
                   <option key={slug} value={slug}>
@@ -87,11 +118,12 @@ export function ShopPage() {
               </Select>
             </div>
             <div className="w-full sm:w-56">
-              <Select value={sort} onChange={e => setSort(e.target.value)} className="bg-charcoal text-bone border-charcoal-border">
+              <Select aria-label="Sort products" value={sort} onChange={e => filter('sort', e.target.value)} className="bg-charcoal text-bone border-charcoal-border">
                 <option value="featured">Featured / Limited</option>
                 <option value="price-low">Price: Low to High</option>
                 <option value="price-high">Price: High to Low</option>
                 <option value="name">Name A–Z</option>
+                <option value="newest">Newest arrivals</option>
               </Select>
             </div>
           </div>
@@ -100,7 +132,7 @@ export function ShopPage() {
           </div>
         </div>
 
-        {loading ? (
+        {error ? <div role="alert" className="border border-charcoal-border p-6 text-sm">{error} <button className="underline" onClick={retry}>Retry</button></div> : loading ? (
           <div className="grid grid-cols-2 gap-x-6 gap-y-14 md:grid-cols-3 lg:grid-cols-4">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="space-y-4">
@@ -120,6 +152,11 @@ export function ShopPage() {
             ))}
           </div>
         )}
+        {!loading && !error && recent.length > 0 && <section className="mt-16 border-t border-charcoal-border pt-8">
+          <h2 className="font-display text-3xl">Recently viewed</h2>
+          <p className="mt-2 text-sm text-bone-muted">Pick up where you left off.</p>
+          <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-4">{recent.map(product => <ProductCard key={product.id} product={product} />)}</div>
+        </section>}
       </div>
     </div>
   );

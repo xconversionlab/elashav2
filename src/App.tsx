@@ -1,3 +1,6 @@
+import { lazy, Suspense } from 'react';
+import { RouteErrorBoundary } from '@/components/ui/RouteErrorBoundary';
+import { RouteMetadata } from '@/components/layout/RouteMetadata';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from '@/context/AuthContext';
 import { CartProvider } from '@/context/CartContext';
@@ -18,7 +21,7 @@ import { ForgotPasswordPage, ResetPasswordPage } from '@/pages/PasswordRecoveryP
 import { AboutPage } from '@/pages/AboutPage';
 import { ReturnPolicyPage } from '@/pages/ReturnPolicyPage';
 import { SearchPage } from '@/pages/SearchPage';
-import { CustomDesignPage } from '@/pages/CustomDesignPage';
+const CustomDesignPage = lazy(() => import('@/pages/CustomDesignPage').then(module => ({ default: module.CustomDesignPage })));
 import {
   AccountLayout,
   AccountProfilePage,
@@ -27,17 +30,16 @@ import {
   AccountWishlistPage,
   AccountDesignsPage,
 } from '@/pages/AccountPages';
-import {
-  AdminOverviewPage,
-  AdminProductsPage,
-  AdminInventoryPage,
-  AdminOrdersPage,
-  AdminCustomOrdersPage,
-  AdminCustomersPage,
-  AdminReviewsPage,
-  AdminCollectionsPage,
-  AdminSettingsPage,
-} from '@/pages/AdminPages';
+
+const AdminOverviewPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminOverviewPage })));
+const AdminProductsPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminProductsPage })));
+const AdminInventoryPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminInventoryPage })));
+const AdminOrdersPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminOrdersPage })));
+const AdminCustomOrdersPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminCustomOrdersPage })));
+const AdminCustomersPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminCustomersPage })));
+const AdminReviewsPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminReviewsPage })));
+const AdminCollectionsPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminCollectionsPage })));
+const AdminSettingsPage = lazy(() => import('@/pages/AdminPages').then(module => ({ default: module.AdminSettingsPage })));
 
 export default function App() {
   return (
@@ -45,6 +47,8 @@ export default function App() {
       <CartProvider>
         <WishlistProvider>
           <BrowserRouter>
+            <RouteMetadata />
+            <RouteErrorBoundary><Suspense fallback={<div role="status" className="flex min-h-screen items-center justify-center bg-dark text-bone">Loading ELASHA…</div>}>
             <Routes>
               {/* Storefront */}
               <Route element={<StoreLayout />}>
@@ -84,7 +88,9 @@ export default function App() {
                 <Route path="collections" element={<AdminCollectionsPage />} />
                 <Route path="settings" element={<AdminSettingsPage />} />
               </Route>
+              <Route path="*" element={<div className="flex min-h-screen flex-col items-center justify-center gap-5 bg-dark text-bone"><h1 className="text-4xl">Page not found</h1><a href="/shop" className="underline">Return to the collection</a></div>} />
             </Routes>
+            </Suspense></RouteErrorBoundary>
           </BrowserRouter>
         </WishlistProvider>
       </CartProvider>

@@ -1,10 +1,17 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
 import { handler as createOrderHandler } from '../supabase/functions/create-razorpay-order/index';
 import { handler as verifyPaymentHandler } from '../supabase/functions/verify-razorpay-payment/index';
+const { removeMock, insertMock } = vi.hoisted(() => ({
+  removeMock: vi.fn(async () => ({ data: null, error: { message: 'Mock storage unavailable' } })),
+  insertMock: vi.fn(async () => ({ error: null })),
+}));
+vi.mock('../src/lib/supabase', () => ({
+  supabase: { storage: { from: () => ({ remove: removeMock }) }, from: () => ({ insert: insertMock }) },
+}));
 import { deleteStorageObjectObservable } from '../src/lib/storageCleanup';
 
 // A captured payment that the database has already resolved, returned by the
@@ -109,6 +116,11 @@ describe('ELASHA Production Release Gates & Core Integrity', () => {
   });
 
   describe('1. Edge Function CORS & Protocol Gates', () => {
+    it('rejects non-POST order creation requests', async () => {
+      const res = await createOrderHandler(new Request('http://localhost:54321/functions/v1/create-razorpay-order', { method: 'GET' }));
+      expect(res.status).toBe(405);
+    });
+
     it('returns valid CORS headers on OPTIONS preflight for create-razorpay-order', async () => {
       const req = new Request('http://localhost:54321/functions/v1/create-razorpay-order', { method: 'OPTIONS' });
       const res = await createOrderHandler(req);
@@ -205,9 +217,13 @@ describe('ELASHA Production Release Gates & Core Integrity', () => {
 
   describe('5. Storage Cleanup & Retry Observability', () => {
     it('handles storage deletion URLs safely without throwing and logs audit on failure', async () => {
-      const res = await deleteStorageObjectObservable('product-images', 'https://auvnplljyxbvznrqeyox.supabase.co/storage/v1/object/public/product-images/test/photo.jpg', 1);
+      const res = await deleteStorageObjectObservable('product-images', 'https://placeholder.supabase.co/storage/v1/object/public/product-images/test/photo.jpg', 1);
       expect(res.bucket).toBe('product-images');
       expect(res.path).toBe('test/photo.jpg');
+      expect(res.success).toBe(false);
+      expect(res.auditRecorded).toBe(true);
+      expect(removeMock).toHaveBeenCalledWith(['test/photo.jpg']);
+      expect(insertMock).toHaveBeenCalledWith(expect.objectContaining({ object_path: 'test/photo.jpg' }));
     });
   });
 

@@ -1,3 +1,4 @@
+import { rememberProduct } from '@/lib/recentProducts';
 import { useParams, Link } from 'react-router-dom';
 import { useState, useMemo, useEffect } from 'react';
 import { useProduct, useProducts } from '@/hooks/useCatalog';
@@ -16,7 +17,7 @@ import { handleProductPhotoMove, resetProductPhotoTilt } from '@/lib/productPhot
 
 export function ProductDetailPage() {
   const { slug } = useParams<{ slug: string }>();
-  const { product, variants, loading } = useProduct(slug ?? '');
+  const { product, variants, loading, error: loadError } = useProduct(slug ?? '');
   const { products: allProducts } = useProducts();
   const { addItem } = useCart();
   const [selectedSize, setSelectedSize] = useState<string | null>(null);
@@ -26,7 +27,12 @@ export function ProductDetailPage() {
 
   useEffect(() => {
     setActiveImageView('front');
-  }, [product?.id]);
+    setSelectedSize(null);
+    setError(null);
+    setAdded(false);
+  }, [slug]);
+
+  useEffect(() => { if (product) { rememberProduct(product.id); document.title = 'ELASHA — ' + product.name; } }, [product]);
 
   const sizes = useMemo(() => {
     const map = new Map<string, string>();
@@ -82,6 +88,7 @@ export function ProductDetailPage() {
       colour_hex: selectedVariant.colour?.hex ?? '',
       price,
       quantity: 1,
+      max_quantity: selectedVariant.stock,
       is_custom: false,
     });
     setError(null);
@@ -92,6 +99,8 @@ export function ProductDetailPage() {
   if (loading) {
     return <BrandLoader className="py-40" />;
   }
+
+  if (loadError) return <div role="alert" className="bg-dark px-6 py-24 text-center text-bone">{loadError} <button className="underline" onClick={() => window.location.reload()}>Retry</button></div>;
 
   if (!product) {
     return (
@@ -197,7 +206,7 @@ export function ProductDetailPage() {
             <RevealShowH1 name={product.name} isTee={isTee} />
 
             <Reveal delay={150}>
-              <p className="mt-4 font-mono text-2xl font-bold text-bone">{formatPrice(product.price)}</p>
+              <p className="mt-4 font-mono text-2xl font-bold text-bone">{formatPrice(selectedVariant?.price_override ?? product.price)}</p>
             </Reveal>
 
             {product.description && (
@@ -213,9 +222,11 @@ export function ProductDetailPage() {
                 {sizes.map(([id, label]) => (
                   <button
                     key={id}
-                    onClick={() => setSelectedSize(id)}
+                    aria-pressed={selectedSize === id}
+                    disabled={!variants.some(variant => variant.size_id === id && variant.stock > 0)}
+                    onClick={() => { setSelectedSize(id); setError(null); }}
                     className={cn(
-                      'min-w-[3.5rem] border px-4 py-2.5 text-xs font-bold uppercase tracking-wider transition-all duration-300 rounded-sm',
+                      'min-w-[3.5rem] disabled:opacity-40 disabled:line-through border px-4 py-2.5 text-xs font-bold uppercase tracking-wider transition-all duration-300 rounded-sm',
                       selectedSize === id ? 'border-crimson bg-crimson text-bone shadow-md' : 'border-charcoal-border bg-charcoal text-bone-muted hover:border-bone hover:text-bone'
                     )}
                   >

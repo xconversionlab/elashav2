@@ -22,6 +22,7 @@ export async function handler(req: Request): Promise<Response> {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   try {
     const supabaseUrl = getEnvVar('SUPABASE_URL');
     const supabaseServiceKey = getEnvVar('SUPABASE_SERVICE_ROLE_KEY');
@@ -74,11 +75,23 @@ export async function handler(req: Request): Promise<Response> {
     const body = await req.json();
     const { items, shipping_address, customer_notes } = body;
 
-    if (!Array.isArray(items) || items.length === 0) {
-      return new Response(
-        JSON.stringify({ error: 'Cart is empty or invalid.' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+    if (!Array.isArray(items) || items.length === 0 || items.length > 50
+      || items.some(item => !item || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99
+        || Boolean(item.custom_design_id) === Boolean(item.variant_id))) {
+      return new Response(JSON.stringify({ error: 'Invalid cart. Select valid pieces and quantities between 1 and 99.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+    const requiredFields = ['name', 'phone', 'email', 'address', 'city', 'state', 'zip', 'country'];
+    if (!shipping_address || requiredFields.some(key => typeof shipping_address[key] !== 'string'
+      || !shipping_address[key].trim() || shipping_address[key].length > 500)
+      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(shipping_address.email)
+      || !/^(?:91)?[6-9]\d{9}$/.test(shipping_address.phone.replace(/\D/g, ''))
+      || (shipping_address.country.trim().toLowerCase() === 'india' && !/^[1-9]\d{5}$/.test(shipping_address.zip.trim()))
+      || (customer_notes != null && (typeof customer_notes !== 'string' || customer_notes.length > 2000))) {
+      return new Response(JSON.stringify({ error: 'Please enter valid shipping and contact details.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+    const itemKeys = items.map(item => item.custom_design_id || item.variant_id);
+    if (new Set(itemKeys).size !== itemKeys.length) {
+      return new Response(JSON.stringify({ error: 'Duplicate cart lines. Please refresh your bag.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     const { data: shippingSetting, error: shippingSettingError } = await supabaseClient
@@ -103,7 +116,7 @@ export async function handler(req: Request): Promise<Response> {
         if (item.custom_design_id) {
           const { data: design, error: designError } = await supabaseClient
             .from('custom_designs')
-            .select('id, user_id, price, garment_name, colour_name, size_label')
+            .select('id, user_id, price, garment_name, colour_name, size_label, status')
             .eq('id', item.custom_design_id)
             .single();
 
@@ -114,8 +127,10 @@ export async function handler(req: Request): Promise<Response> {
             throw new Error('Access denied to private custom design.');
           }
 
+          if (design.status === 'rejected' || design.size_label === 'XS') throw new Error('This custom design is not available for purchase.');
           const unitPrice = Number(design.price);
-          const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+          if (!Number.isFinite(unitPrice) || unitPrice <= 0) throw new Error('Invalid custom design price.');
+          const qty = item.quantity;
           calculatedTotal += unitPrice * qty;
 
           validatedOrderItems.push({
@@ -129,16 +144,16 @@ export async function handler(req: Request): Promise<Response> {
             unit_price: unitPrice,
           });
         } else if (item.variant_id) {
-          const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+          const qty = item.quantity;
 
           // Fetch variant details
           const { data: variant, error: variantError } = await supabaseClient
             .from('product_variants')
-            .select('id, product_id, stock, price_override, product:products(name, price), size:sizes(label), colour:colours(name)')
+            .select('id, product_id, stock, price_override, product:products(name, price, is_published), size:sizes(label), colour:colours(name)')
             .eq('id', item.variant_id)
             .single();
 
-          if (variantError || !variant) {
+          if (variantError || !variant || !(variant.product as { is_published?: boolean })?.is_published || (variant.size as { label?: string })?.label === 'XS' || (item.product_id && item.product_id !== variant.product_id)) {
             throw new Error('Product variant not found in catalogue.');
           }
 
@@ -154,7 +169,8 @@ export async function handler(req: Request): Promise<Response> {
 
           reservedVariants.push({ variant_id: item.variant_id, quantity: qty });
 
-          const unitPrice = variant.price_override ?? (variant.product as { price?: number })?.price ?? 0;
+          const unitPrice = Number(variant.price_override ?? (variant.product as { price?: number })?.price ?? 0);
+          if (!Number.isFinite(unitPrice) || unitPrice <= 0) throw new Error('Invalid variant price.');
           calculatedTotal += unitPrice * qty;
 
           validatedOrderItems.push({
@@ -172,8 +188,9 @@ export async function handler(req: Request): Promise<Response> {
 
       const itemsSubtotal = calculatedTotal;
       const orderTotal = itemsSubtotal + shippingFee;
-      const orderNumber = 'EL' + Date.now().toString().slice(-8);
+      const orderNumber = 'EL-' + crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
       const amountInPaise = Math.round(orderTotal * 100);
+      if (!Number.isSafeInteger(amountInPaise) || amountInPaise <= 0) throw new Error('Invalid order amount.');
 
       // Call Razorpay API to create order
       const razorpayRes = await fetch('https://api.razorpay.com/v1/orders', {
